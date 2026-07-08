@@ -1,0 +1,31 @@
+largeSAMGeo.py - 2026-04-16T00:22:22
+Input RGB:             C:/Users/rashm/OneDrive/Desktop/DAEMON/geoSAM\midGTiffs\NAIP_RGB.tif
+Input NIR:             C:/Users/rashm/OneDrive/Desktop/DAEMON/geoSAM\midGTiffs\NAIP_N.tif
+Image size:            1672 x 1636 px
+CRS:                   EPSG:32610
+Pixel area:            1.0000 m2
+
+- Tree-mask construction -
+NDVI threshold:        0.35
+TGDI quantile split:   0.5 -> value 52.41
+Canny thresholds:      (50, 150)
+Canny window:          21×21
+TGDI blur sigma:       5.0
+Tree close kernel:     7×7
+Tree min component px: 10
+Tree mask pixels:      493,413 (18.04% of image)
+Tree mask area (m2):   493413.0
+
+- SAM AMG params -
+points_per_side:       32
+pred_iou_thresh:       0.8
+stability_score_thr:   0.85
+min_mask_region_area:  30
+overlap with tree mask: >=50%
+area bounds (m2):      [3, 5000]
+
+- Per-config tree-segment stats -
+         config  segments  total_area_m2  mean_area_m2  median_area_m2  min_area_m2  max_area_m2
+RGB_tree_masked       196       194775.0        993.75           721.0         63.0       4934.0
+           NDVI         2         5227.0       2613.50          2613.5       1353.0       3874.0
+           TGDI         0            0.0          0.00             0.0          0.0          0.0

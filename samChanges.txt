@@ -1,0 +1,150 @@
+samChanges.txt
+==============
+Date: 2026-04-16
+File changed: largeSAMGeo.py
+Reference run: samOutput0 (RGB=102 segs, NDVI=1, TGDI=0)
+
+Diagnosis
+---------
+Three input-side problems, not a SAM/AMG problem:
+1. cv2.Canny(gray, 0, 0) accepts every candidate edge after NMS. In dense
+   suburbia that makes the 9x9 edge-density ~1 everywhere, so
+   -log10(density) ~= 0 and TGDI collapses to noise * brightness. tgdi.png
+   was flat purple with pinprick hot spots -> SAM had no structure to bite.
+2. tree_mask.png was salt-and-pepper speckle, not tree crowns. The 50%
+   overlap filter couldn't match SAM's larger, smoother NDVI/TGDI segments
+   against the speckle, so they were almost all rejected.
+3. NDVI, after percentile stretch, is a smooth gradient. SAM found one huge
+   blob which then failed the area cap.
+
+Changes applied
+---------------
+1) Canny hysteresis thresholds (was 0, 0 -> now 50, 150)
+   - Added CANNY_LO=50, CANNY_HI=150 tunables.
+   - Real thresholds let edge-density differ between rough crowns and smooth
+     roofs/grass, so -log10(density) actually varies and TGDI becomes
+     informative rather than ~constant.
+
+2) Canny density window widened (9 -> 21)
+   - CANNY_WINDOW = 21.
+   - Averages edges over a crown-sized neighbourhood instead of a tight 9px
+     box, giving smoother TGDI values across each canopy.
+
+3) TGDI Gaussian blur before SAM (new)
+   - TGDI_BLUR_SIGMA = 5.0.
+   - cv2.GaussianBlur(tgdi, (0,0), sigmaX=5) applied only to the SAM input
+     view (the tree-mask split still uses the raw TGDI). This turns the
+     pinprick spikes into soft crown blobs AMG can actually segment.
+
+4) Tree-mask closing kernel (3x3 -> 7x7)
+   - TREE_CLOSE_KERNEL = 7.
+   - Larger MORPH_CLOSE merges speckled tree pixels into crown-like blobs
+     so the 50% overlap filter can match full SAM segments.
+
+5) Tree-mask small-component drop (new)
+   - TREE_MIN_COMPONENT = 10 px.
+   - cv2.connectedComponentsWithStats removes isolated noise islands after
+     closing. Prevents salt-and-pepper from inflating pixel count while
+     still losing segment overlap.
+
+6) breakdown.txt updated
+   - Now logs Canny thresholds, TGDI blur sigma, tree close kernel, and
+     min-component size so future runs are reproducible.
+
+Not changed (intentionally)
+---------------------------
+- SAM model (vit_b): the model is fine for NAIP at 1 m/px; inputs were the
+  bottleneck. Upgrading to vit_l/vit_h won't fix flat TGDI or speckled
+  masks.
+- AMG settings (points_per_side=32, pred_iou_thresh=0.80,
+  stability_score_thresh=0.85, min_mask_region_area=30): reasonable for
+  this resolution. Revisit only after rerunning with the input fixes.
+- Segment filter bounds (TREE_OVERLAP_FRAC=0.50, area 3-5000 m^2):
+  unchanged so the new run is directly comparable to samOutput0.
+
+Next step
+---------
+Run largeSAMGeo.py and compare samOutput1 vs samOutput0, specifically:
+- TGDI segment count should move above 0.
+- NDVI segment count should rise beyond 1 (less likely to help than TGDI
+  since NDVI is still a smooth image).
+- RGB_tree_masked should change modestly; the tree mask is cleaner so a
+  few small segments may drop out but overlap with real crowns improves.
+If TGDI still returns ~0 segments, the next knobs to try are
+TGDI_BLUR_SIGMA (try 8-10) and CANNY_HI (try 100).
+
+
+Follow-up idea: ML-based parameter tuning with ground truth
+-----------------------------------------------------------
+User proposal (2026-04-16): build an RL-style loop that treats
+CANNY_LO/HI, CANNY_WINDOW, TGDI_BLUR_SIGMA, TREE_CLOSE_KERNEL, NDVI
+threshold, etc. as parameters to optimise against a ground-truth set
+of manually drawn tree bounding boxes. Reward = some match score
+between kept SAM segments and ground-truth boxes.
+
+Assessment
+- Premise is correct. Without a numeric objective we're eyeballing
+  outputs. Any serious tuning needs ground truth + a metric
+  (mean IoU, detection F1 at IoU>=0.5, or mAP).
+- RL is the wrong tool for this specific problem. RL shines when the
+  action space is sequential with delayed rewards. Here we have a
+  fixed vector of ~6 scalar hyperparameters and a single-shot reward
+  per trial, which is a classic black-box optimisation problem.
+  Use Bayesian optimisation (Optuna, scikit-optimize) or CMA-ES.
+  Expected convergence: 50-200 trials vs thousands of RL episodes,
+  and no reward shaping or exploration schedule to tune.
+- Annotation cost is non-trivial. Hand-labelling crowns on a 1672x1636
+  tile is several hours and you need a held-out validation tile too.
+  Before annotating, check whether an existing dataset fits:
+    * NEON Tree Benchmark / DeepForest: ~30k annotated tree bboxes
+      from NAIP-style aerial imagery, public, already validated.
+    * Can be used both as ground truth for tuning and as a sanity
+      check on whether the pipeline is even in the right ballpark.
+- Important caveat: parameter tuning cannot rescue a signal that is
+  structurally wrong for SAM's AutomaticMaskGenerator. TGDI is a
+  per-pixel brightness-weighted edge-density map; no Canny or blur
+  setting turns it into discrete object-shaped regions, which is what
+  AMG expects to grid-sample into. If TGDI-as-SAM-input still gives
+  ~0 segments after today's input fixes, tuning its parameters will
+  mostly produce zero-segment runs with a flat reward surface.
+
+Suggested architecture instead of RL
+1. Build the ground truth + eval harness anyway (this part is right):
+   - Pick one or two tiles from midGTiffs.
+   - Use DeepForest labels if they cover the area; otherwise annotate
+     in QGIS or labelme and export as a simple CSV of bboxes.
+   - Write evaluate(predicted_bboxes, gt_bboxes) returning mean IoU
+     and detection F1 at IoU>=0.5.
+
+2. Wrap the pipeline as a function
+   run_pipeline(params: dict) -> predicted_bboxes, so Optuna can call
+   it. Objective = -F1 (minimise). Target runtime: < 60s per trial;
+   cache the RGB/NIR reads, and keep SAM loaded once outside the loop.
+
+3. Run Optuna with TPE sampler, 100-200 trials. Early-stop any trial
+   whose tree mask is empty after the NDVI/TGDI gate so flat-signal
+   configurations don't waste a SAM inference.
+
+4. In parallel, try the architectural alternatives so you're not
+   only tuning a possibly-dead-end pipeline:
+   - Point-prompt SAM: find local maxima in a smoothed vegetation
+     index (NDVI or blurred TGDI), prompt SAM with those as positive
+     clicks. Much closer to how SAM is designed to be used on
+     promptable tasks. No AMG at all.
+   - DeepForest (RetinaNet trained on NEON) for detection, then pass
+     each predicted bbox to SAM as a box prompt for mask refinement.
+     This is closer to current SOTA for aerial tree segmentation and
+     is likely to beat a tuned TGDI+AMG pipeline.
+
+Recommended order of effort
+- First: run the current pipeline (samOutput1) to confirm the input
+  fixes help RGB/NDVI even if TGDI stays at 0.
+- Then: build the ground-truth eval harness. Small investment, pays
+  off everywhere else.
+- Then: try point-prompt SAM and/or DeepForest+SAM on the same
+  harness before spending a day on Optuna over the current pipeline.
+  If the architectural alternatives dominate, tuning the old pipeline
+  is wasted effort.
+- Only if the current pipeline is still competitive: run Optuna.
+  Skip RL entirely unless you later add a sequential element (e.g.,
+  iteratively adding/removing prompts based on previous mask output).

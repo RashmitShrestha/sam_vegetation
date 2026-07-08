@@ -1,0 +1,4 @@
+config,segments,total_area_m2,mean_area_m2,median_area_m2,min_area_m2,max_area_m2
+RGB_tree_masked,196,194775.0,993.75,721.0,63.0,4934.0
+NDVI,2,5227.0,2613.5,2613.5,1353.0,3874.0
+TGDI,0,0.0,0.0,0.0,0.0,0.0
